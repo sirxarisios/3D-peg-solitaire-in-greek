@@ -16,7 +16,7 @@ and try to finish with as few pegs as possible — ideally just one.
   «σπάνια μεγαλοφυΐα» (1 peg, 180–240 points)
 - Orbit camera with mouse or touch, wheel / pinch zoom
 - All game logic in a single file: `Main.gd`
-- Exports for Web, Android and Windows
+- Exports for Android, Windows, Linux and Web
 
 ## How to play
 
@@ -24,7 +24,8 @@ and try to finish with as few pegs as possible — ideally just one.
 2. Click / tap a peg to select it — green markers show valid jumps.
 3. Click / tap a marker to jump over the middle peg and remove it.
 4. The game ends when no jumps remain. Fewer pegs left is better.
-5. The ⟲ button restarts the game.
+5. The ⟲ button restarts the game; the 🏠 button returns to the
+   menu and the high-score table.
 
 ### Controls
 
@@ -35,6 +36,11 @@ and try to finish with as few pegs as possible — ideally just one.
 | Zoom | Mouse wheel | Pinch |
 | Rotate camera | Q / E | — |
 | Reset camera | R | — |
+
+## Downloads
+
+Ready-to-play builds for Android, Windows, Linux and Web are on the
+[Releases page](https://github.com/sirxarisios/3D-peg-solitaire-in-greek/releases/latest).
 
 ## Running the project
 
