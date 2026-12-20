@@ -2,13 +2,15 @@ extends Node3D
 
 const BoardScene := preload("res://models/solo_board.glb")
 const PegScene := preload("res://models/solo_peg.glb")
+const PotatoBoardScene := preload("res://models/solo_board_potato.glb")
+const PotatoPegScene := preload("res://models/solo_peg_potato.glb")
 const BOARD_TOP := 0.62
 const DIRECTIONS: Array[Vector2i] = [
 	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
 ]
 
-var pegs := {}  # Vector2i -> Node3D ή null για άδεια τρύπα
-var selected := Vector2i(999, 999)  # εκτός βάσης = καμία επιλογή
+var pegs := {} 
+var selected := Vector2i(999, 999)  
 var markers: Array[Node3D] = []
 var busy := false
 
@@ -22,6 +24,9 @@ var scores_label: Label
 var restart_button: Button
 var hint_label: Label
 var menu_button: Button
+var board_node: Node3D
+var potato_mode := false
+var potato_toggle: CheckButton
 const SCORES_PATH := "user://solo_scores.json"
 var best_scores := {} 
 var camera: Camera3D
@@ -39,14 +44,15 @@ var _touch_orbiting := false
 
 func _ready() -> void:
 	_load_scores()
-	add_child(BoardScene.instantiate())
 	pegs_node = Node3D.new()
 	pegs_node.name = "Pegs"
 	add_child(pegs_node)
 	markers_node = Node3D.new()
 	markers_node.name = "Markers"
 	add_child(markers_node)
+	_spawn_board()
 	_build_ui()
+	_apply_graphics_mode(false)
 	camera = $Camera3D
 	cam_distance = _default_cam_distance()
 	_update_camera()
@@ -100,9 +106,9 @@ func _build_menu(layer: CanvasLayer) -> void:
 	menu_panel = PanelContainer.new()
 	menu_panel.set_anchors_preset(Control.PRESET_CENTER)
 	menu_panel.offset_left = -320
-	menu_panel.offset_top = -310
+	menu_panel.offset_top = -350
 	menu_panel.offset_right = 320
-	menu_panel.offset_bottom = 310
+	menu_panel.offset_bottom = 350
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.97, 0.94, 0.87)
 	style.border_color = Color(0.45, 0.25, 0.12)
@@ -158,6 +164,18 @@ func _build_menu(layer: CanvasLayer) -> void:
 	play.add_theme_font_size_override("font_size", 30)
 	play.pressed.connect(_start_game)
 	box.add_child(play)
+	
+	potato_toggle = CheckButton.new()
+	potato_toggle.text = "Potato mode — χωρίς σκιές, 30 FPS"
+	potato_toggle.custom_minimum_size.y = 56
+	potato_toggle.add_theme_font_size_override("font_size", 22)
+	potato_toggle.add_theme_color_override("font_color", Color(0.05, 0.25, 0.75))
+	potato_toggle.add_theme_color_override("font_hover_color", Color(0.1, 0.4, 0.95))
+	potato_toggle.add_theme_color_override("font_pressed_color", Color(0.05, 0.25, 0.75))
+	potato_toggle.add_theme_color_override("font_focus_color", Color(0.05, 0.25, 0.75))
+	potato_toggle.set_pressed_no_signal(potato_mode)
+	potato_toggle.toggled.connect(_on_potato_toggled)
+	box.add_child(potato_toggle)
 
 	var scores_title := Label.new()
 	scores_title.text = "Καλύτερα σκορ"
@@ -175,7 +193,34 @@ func _build_menu(layer: CanvasLayer) -> void:
 	box.add_child(scores_label)
 	name_edit.text = player_name
 	_refresh_scores_label()
+func _spawn_board() -> void:
+	if is_instance_valid(board_node):
+		board_node.queue_free()
+	board_node = (PotatoBoardScene if potato_mode else BoardScene).instantiate()
+	add_child(board_node)
+	move_child(board_node, 0)
 
+
+func _current_peg_scene() -> PackedScene:
+	return PotatoPegScene if potato_mode else PegScene
+
+
+func _apply_graphics_mode(respawn := true) -> void:
+	Engine.max_fps = 30 if potato_mode else 120
+	$DirectionalLight3D.shadow_enabled = not potato_mode
+	if respawn:
+		_spawn_board()
+		reset_game()
+
+
+func _on_potato_toggled(enabled: bool) -> void:
+	if busy:
+		potato_toggle.set_pressed_no_signal(potato_mode)
+		return
+	potato_mode = enabled
+	_save_scores()
+	_apply_graphics_mode()
+	
 func _on_name_focus() -> void:
 	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
 		DisplayServer.virtual_keyboard_show(name_edit.text, Rect2(), DisplayServer.KEYBOARD_TYPE_DEFAULT, name_edit.max_length)
@@ -233,6 +278,7 @@ func _load_scores() -> void:
 		if best is Dictionary:
 			for name in best:
 				best_scores[name] = int(best[name])
+			potato_mode = bool(data.get("potato_mode", false))
 
 
 func _save_scores() -> void:
@@ -240,6 +286,7 @@ func _save_scores() -> void:
 	file.store_string(JSON.stringify({
 		"last_name": player_name,
 		"best": best_scores,
+		"potato_mode": potato_mode,
 	}))
 
 
@@ -286,7 +333,7 @@ func reset_game() -> void:
 			if cell == Vector2i.ZERO:
 				pegs[cell] = null
 				continue
-			var peg := PegScene.instantiate()
+			var peg := _current_peg_scene().instantiate()
 			peg.position = cell_to_world(cell)
 			pegs_node.add_child(peg)
 			pegs[cell] = peg
