@@ -13,6 +13,7 @@ var pegs := {}
 var selected := Vector2i(999, 999)  
 var markers: Array[Node3D] = []
 var busy := false
+var game_over := false
 
 var status_label: Label
 var pegs_node: Node3D
@@ -321,6 +322,8 @@ func _refresh_scores_label() -> void:
 func reset_game() -> void:
 	if busy:
 		return
+	game_over = false
+	status_label.add_theme_color_override("font_color", Color(0.15, 0.1, 0.05))
 	for child in pegs_node.get_children():
 		child.queue_free()
 	pegs.clear()
@@ -541,7 +544,8 @@ func _ray_segment_closest(origin: Vector3, direction: Vector3, a: Vector3, b: Ve
 
 
 func _on_cell_clicked(cell: Vector2i) -> void:
-	# Κλικ σε προορισμό της επιλεγμένης κίνησης -> άλμα.
+	if game_over:
+		return
 	if selected.x != 999 and cell in valid_moves(selected):
 		make_move(selected, cell)
 		return
@@ -631,14 +635,16 @@ func _after_move() -> void:
 	busy = false
 	var n := peg_count()
 	if n == 1 or not any_valid_move():
+		game_over = true
+		_clear_selection()
+		status_label.add_theme_color_override("font_color", Color(0.85, 0.05, 0.05))
 		var is_record := _record_score(n)
-		var message := "Τέλος! Είσαι %s" % rating_for(n)
+		var message := "Τέλος παιχνιδιού! Είσαι %s" % rating_for(n)
 		if is_record:
 			message += " — νέο ρεκόρ!"
 		_update_status(message)
 	else:
 		_update_status("Διάλεξε πιόνι")
-
 
 func _update_status(message: String) -> void:
 	if player_name == "":
