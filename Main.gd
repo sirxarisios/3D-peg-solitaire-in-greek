@@ -25,9 +25,22 @@ var scores_label: Label
 var restart_button: Button
 var hint_label: Label
 var menu_button: Button
+var hint_button: Button
 var board_node: Node3D
 var potato_mode := false
 var potato_toggle: CheckButton
+var solver_from: Array[Vector2i] = []
+var solver_dest: Array[Vector2i] = []
+var solver_need := PackedInt64Array()
+var solver_dest_bit := PackedInt64Array()
+var solver_xor := PackedInt64Array()
+var solver_dead := {}
+var solver_solution: Array = []
+var solver_index := {}
+var hint_cache := {}
+var solver_thread: Thread
+var solver_running := false
+var solver_generation := 0
 const SCORES_PATH := "user://solo_scores.json"
 var best_scores := {} 
 var camera: Camera3D
@@ -38,9 +51,13 @@ const CAM_TARGET := Vector3(0, 0.4, 0)
 var _press_pos := Vector2.ZERO
 var _left_held := false
 var _orbiting := false
-var _touches := {}  # δαχτύλου -> θέση στην οθόνη
+var _touches := {} 
 var _pinch_distance := 0.0
 var _touch_orbiting := false
+ 	
+
+
+
 
 
 func _ready() -> void:
@@ -91,6 +108,17 @@ func _build_ui() -> void:
 	restart_button.offset_bottom = -20
 	restart_button.pressed.connect(reset_game)
 	layer.add_child(restart_button)
+	hint_button = Button.new()
+	hint_button.text = "💡"
+	hint_button.tooltip_text = "Hint: επόμενη σωστή κίνηση"
+	hint_button.add_theme_font_size_override("font_size", 36)
+	hint_button.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	hint_button.offset_left = -42
+	hint_button.offset_top = -104
+	hint_button.offset_right = 42
+	hint_button.offset_bottom = -20
+	hint_button.pressed.connect(_on_hint_pressed)
+	layer.add_child(hint_button)
 	hint_label = Label.new()
 	hint_label.text = "Σύρε για περιστροφή κάμερας  •  Ροδέλα για zoom  •  R για επαναφορά"
 	hint_label.position = Vector2(24, 112)
@@ -102,6 +130,7 @@ func _build_ui() -> void:
 	restart_button.visible = false
 	hint_label.visible = false
 	menu_button.visible = false
+	hint_button.visible = false	
 
 func _build_menu(layer: CanvasLayer) -> void:
 	menu_panel = PanelContainer.new()
@@ -235,15 +264,18 @@ func _start_game() -> void:
 	restart_button.visible = true
 	hint_label.visible = true
 	menu_button.visible = true
+	hint_button.visible = true
 	_save_scores()
 	reset_game()
 	#menu gia plirofories
 func _show_menu() -> void:
+	solver_generation += 1
 	menu_panel.visible = true
 	status_label.visible = false
 	restart_button.visible = false
 	hint_label.visible = false
 	menu_button.visible = false
+	hint_button.visible = false
 	_refresh_scores_label()
 	
 func rating_for(pegs_left: int) -> String:
@@ -322,6 +354,7 @@ func _refresh_scores_label() -> void:
 func reset_game() -> void:
 	if busy:
 		return
+	solver_generation += 1
 	game_over = false
 	status_label.add_theme_color_override("font_color", Color(0.15, 0.1, 0.05))
 	for child in pegs_node.get_children():
@@ -651,3 +684,116 @@ func _update_status(message: String) -> void:
 		status_label.text = "Πιόνια: %d\n%s" % [peg_count(), message]
 	else:
 		status_label.text = "%s — Πιόνια: %d\n%s" % [player_name, peg_count(), message]
+func _build_solver() -> void:
+	if not solver_need.is_empty():
+		return
+	var cells: Array[Vector2i] = []
+	for z in range(-3, 4):
+		for x in range(-3, 4):
+			if absi(x) > 1 and absi(z) > 1:
+				continue
+			solver_index[Vector2i(x, z)] = cells.size()
+			cells.append(Vector2i(x, z))
+	var raw: Array = []
+	for cell in cells:
+		for dir in DIRECTIONS:
+			var over: Vector2i = cell + dir
+			var dest: Vector2i = cell + dir * 2
+			if solver_index.has(over) and solver_index.has(dest):
+				var a: int = solver_index[cell]
+				var b: int = solver_index[over]
+				var c: int = solver_index[dest]
+				raw.append([cell, dest, (1 << a) | (1 << b), 1 << c, (1 << a) | (1 << b) | (1 << c), raw.size()])
+	raw.sort_custom(func(m1, m2):
+		var d1: int = absi(m1[1].x) + absi(m1[1].y)
+		var d2: int = absi(m2[1].x) + absi(m2[1].y)
+		if d1 != d2:
+			return d1 < d2
+		var s1: int = absi(m1[0].x) + absi(m1[0].y)
+		var s2: int = absi(m2[0].x) + absi(m2[0].y)
+		if s1 != s2:
+			return s1 > s2
+		return m1[5] < m2[5])
+	for move in raw:
+		solver_from.append(move[0])
+		solver_dest.append(move[1])
+		solver_need.append(move[2])
+		solver_dest_bit.append(move[3])
+		solver_xor.append(move[4])
+
+func _current_mask() -> int:
+	_build_solver()
+	var mask := 0
+	for cell in pegs:
+		if pegs[cell] != null:
+			mask |= 1 << int(solver_index[cell])
+	return mask
+
+func _on_hint_pressed() -> void:
+	if busy or game_over or solver_running or menu_panel.visible:
+		return
+	var mask := _current_mask()
+	if hint_cache.has(mask):
+		_show_hint(hint_cache[mask])
+		return
+	solver_running = true
+	hint_button.disabled = true
+	_clear_selection()
+	_update_status("Ψάχνω λύση...")
+	solver_thread = Thread.new()
+	solver_thread.start(_solve_worker.bind(mask, peg_count(), solver_generation))
+
+func _solve_worker(mask: int, peg_count_now: int, generation: int) -> void:
+	solver_solution.clear()
+	var result: Array = []
+	if _solver_dfs(mask, peg_count_now):
+		solver_solution.reverse()
+		result = solver_solution.duplicate()
+		var current := mask
+		for move in result:
+			hint_cache[current] = move
+			for i in solver_from.size():
+				if solver_from[i] == move[0] and solver_dest[i] == move[1]:
+					current ^= solver_xor[i]
+					break
+	call_deferred("_on_hint_solved", result, generation, mask)
+
+func _on_hint_solved(result: Array, generation: int, mask: int) -> void:
+	if solver_thread != null:
+		solver_thread.wait_to_finish()
+	solver_running = false
+	hint_button.disabled = false
+	if generation != solver_generation or _current_mask() != mask:
+		return
+	if result.is_empty():
+		_clear_selection()
+		_update_status("Δεν υπάρχει λύση από εδώ")
+		return
+	_show_hint(result[0])
+
+func _show_hint(move: Array) -> void:
+	var from: Vector2i = move[0]
+	var dest: Vector2i = move[1]
+	_select(from)
+	var destinations := valid_moves(from)
+	var marker_index := destinations.find(dest)
+	if marker_index >= 0 and marker_index < markers.size():
+		var marker := markers[marker_index] as MeshInstance3D
+		var mesh := marker.mesh as CylinderMesh
+		var material := mesh.material as StandardMaterial3D
+		material.albedo_color = Color(1.0, 0.45, 0.05, 0.95)
+		marker.scale = Vector3.ONE * 1.25
+	_update_status("Hint: πήδα το σηκωμένο πιόνι στο πορτοκαλί σημάδι")
+
+func _solver_dfs(mask: int, peg_count_now: int) -> bool:
+	if peg_count_now == 1:
+		return true
+	if solver_dead.has(mask):
+		return false
+	for i in solver_need.size():
+		if mask & solver_need[i] == solver_need[i] and mask & solver_dest_bit[i] == 0:
+			if _solver_dfs(mask ^ solver_xor[i], peg_count_now - 1):
+				solver_solution.append([solver_from[i], solver_dest[i]])
+				return true
+	solver_dead[mask] = true
+	return false
