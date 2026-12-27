@@ -32,3 +32,4 @@ exports/
 /peg-solitaire-3d.sh
 /3D_pegsolitare.*
 /index.html
+rust/target/

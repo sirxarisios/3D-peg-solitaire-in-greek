@@ -41,6 +41,10 @@ var hint_cache := {}
 var solver_thread: Thread
 var solver_running := false
 var solver_generation := 0
+var solver_deadline_msec := 0
+var solver_timed_out := false
+var solver_cancel_requested := false
+var solver_nodes := 0
 const SCORES_PATH := "user://solo_scores.json"
 var best_scores := {} 
 var camera: Camera3D
@@ -270,6 +274,7 @@ func _start_game() -> void:
 	#menu gia plirofories
 func _show_menu() -> void:
 	solver_generation += 1
+	solver_cancel_requested = true
 	menu_panel.visible = true
 	status_label.visible = false
 	restart_button.visible = false
@@ -355,6 +360,7 @@ func reset_game() -> void:
 	if busy:
 		return
 	solver_generation += 1
+	solver_cancel_requested = true
 	game_over = false
 	status_label.add_theme_color_override("font_color", Color(0.15, 0.1, 0.05))
 	for child in pegs_node.get_children():
@@ -737,6 +743,10 @@ func _on_hint_pressed() -> void:
 		_show_hint(hint_cache[mask])
 		return
 	solver_running = true
+	solver_timed_out = false
+	solver_cancel_requested = false
+	solver_nodes = 0
+	solver_deadline_msec = Time.get_ticks_msec() + 15000
 	hint_button.disabled = true
 	_clear_selection()
 	_update_status("Ψάχνω λύση...")
@@ -746,6 +756,26 @@ func _on_hint_pressed() -> void:
 func _solve_worker(mask: int, peg_count_now: int, generation: int) -> void:
 	solver_solution.clear()
 	var result: Array = []
+	
+	if ClassDB.class_exists("SoloSolver"):
+		var solver = ClassDB.instantiate("SoloSolver")
+		var threads := clampi(OS.get_processor_count(), 1, 8)
+		var packed: PackedInt64Array = solver.solve(mask, peg_count_now, threads, 15000)
+		if packed[0] == 1:
+			for i in range(1, packed.size(), 4):
+				result.append([Vector2i(packed[i], packed[i + 1]), Vector2i(packed[i + 2], packed[i + 3])])
+			var current := mask
+			for move in result:
+				hint_cache[current] = move
+				for j in solver_from.size():
+					if solver_from[j] == move[0] and solver_dest[j] == move[1]:
+						current ^= solver_xor[j]
+						break
+		elif packed[0] == -1:
+			solver_timed_out = true
+		call_deferred("_on_hint_solved", result, generation, mask, solver_timed_out)
+		return
+	
 	if _solver_dfs(mask, peg_count_now):
 		solver_solution.reverse()
 		result = solver_solution.duplicate()
@@ -756,19 +786,24 @@ func _solve_worker(mask: int, peg_count_now: int, generation: int) -> void:
 				if solver_from[i] == move[0] and solver_dest[i] == move[1]:
 					current ^= solver_xor[i]
 					break
-	call_deferred("_on_hint_solved", result, generation, mask)
+	call_deferred("_on_hint_solved", result, generation, mask, solver_timed_out)
 
-func _on_hint_solved(result: Array, generation: int, mask: int) -> void:
+func _on_hint_solved(result: Array, generation: int, mask: int, timed_out: bool) -> void:
 	if solver_thread != null:
 		solver_thread.wait_to_finish()
 	solver_running = false
 	hint_button.disabled = false
 	if generation != solver_generation or _current_mask() != mask:
 		return
+		
 	if result.is_empty():
 		_clear_selection()
-		_update_status("Δεν υπάρχει λύση από εδώ")
+		if timed_out:
+			_update_status("Δεν βρήκα λύση σε 15 δευτερόλεπτα. Η θέση είναι πολύ δύσκολη ή άλυτη")
+		else:
+			_update_status("Δεν υπάρχει λύση από εδώ")
 		return
+		
 	_show_hint(result[0])
 
 func _show_hint(move: Array) -> void:
@@ -788,12 +823,19 @@ func _show_hint(move: Array) -> void:
 func _solver_dfs(mask: int, peg_count_now: int) -> bool:
 	if peg_count_now == 1:
 		return true
+	if solver_cancel_requested or solver_timed_out:
+		return false
 	if solver_dead.has(mask):
+		return false
+	solver_nodes += 1
+	if solver_nodes % 4096 == 0 and Time.get_ticks_msec() >= solver_deadline_msec:
+		solver_timed_out = true
 		return false
 	for i in solver_need.size():
 		if mask & solver_need[i] == solver_need[i] and mask & solver_dest_bit[i] == 0:
 			if _solver_dfs(mask ^ solver_xor[i], peg_count_now - 1):
 				solver_solution.append([solver_from[i], solver_dest[i]])
 				return true
-	solver_dead[mask] = true
+	if not solver_cancel_requested and not solver_timed_out:
+		solver_dead[mask] = true
 	return false
